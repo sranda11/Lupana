@@ -136,6 +136,8 @@ button{cursor:pointer}
 .tasks-form{display:flex;gap:8px;margin-bottom:20px}
 .tasks-form input{min-width:0}
 .tasks-form button{flex-shrink:0}
+.task-pair-form{display:grid;gap:8px;margin:12px 0}
+.task-pair-form button{justify-self:start}
 .tasks-page h2,.tasks-completed summary{font-size:14px;font-weight:700;margin-bottom:8px}
 .tasks-empty{color:var(--on-surface-var);padding:12px 0}
 .tasks-error{color:var(--error);margin-bottom:12px}
@@ -5127,6 +5129,7 @@ let completedTasksOpen=false;
 let taskSync=null;
 let taskSyncMessage='';
 let taskSyncPanelOpen=false;
+let taskPairDraft='';
 
 function readLocalTasks(){
   try{
@@ -5214,14 +5217,15 @@ async function startTaskSync(code){
     setTaskSyncMessage(snap.metadata.hasPendingWrites?'Čaká na synchronizáciu…'
       :snap.metadata.fromCache?'Offline · zmeny sa odošlú po pripojení':'Úlohy sú synchronizované');
     if(appState.subPage==='tasks'){
-      const input=document.querySelector('.tasks-form input');
-      const focused=document.activeElement===input;
-      const selection=focused?[input.selectionStart,input.selectionEnd]:null;
+      const focused=document.activeElement;
+      const selector=focused?.matches('#task-pair-input')?'#task-pair-input'
+        :focused?.matches('.tasks-form input')?'.tasks-form input':null;
+      const selection=selector?[focused.selectionStart,focused.selectionEnd]:null;
       renderApp();
       if(selection){
-        const next=document.querySelector('.tasks-form input');
-        next.focus({preventScroll:true});
-        next.setSelectionRange(...selection);
+        const next=document.querySelector(selector);
+        next?.focus({preventScroll:true});
+        next?.setSelectionRange(...selection);
       }
     }
   },()=>{
@@ -5240,25 +5244,42 @@ function renderTaskSync(){
   panel.open=taskSyncPanelOpen;
   panel.ontoggle=()=>{ if(panel.isConnected) taskSyncPanelOpen=panel.open; };
   panel.appendChild(el('summary',{},'Synchronizácia medzi zariadeniami'));
+  async function connect(value){
+    try{
+      await startTaskSync(value);
+      taskPairDraft='';
+      taskSyncPanelOpen=true;
+      renderApp();
+    }catch(error){ setTaskSyncMessage(error.message||'Pripojenie sa nepodarilo.'); }
+  }
+
   if(taskSync){
     panel.appendChild(el('p',{},'Na druhom zariadení otvor Úlohy a zadaj tento kód.'));
-    const code=el('input',{type:'text',readonly:'',value:taskSync.code,'aria-label':'Párovací kód'});
+    const code=el('input',{type:'text',readonly:'',value:taskSync.code,'aria-label':'Aktuálny párovací kód'});
     panel.append(code,btn('btn-danger','Kopírovať kód',async ()=>{
       try{ await navigator.clipboard.writeText(code.value); setTaskSyncMessage('Párovací kód skopírovaný.'); }
       catch{ code.select(); }
     }));
   }else{
-    const code=el('input',{type:'text',placeholder:'Párovací kód z druhého zariadenia',
-      'aria-label':'Párovací kód',autocomplete:'off',spellcheck:'false'});
-    async function connect(value){
-      try{ await startTaskSync(value); taskSyncPanelOpen=true; renderApp(); }
-      catch(error){ setTaskSyncMessage(error.message||'Pripojenie sa nepodarilo.'); }
-    }
-    panel.append(
-      btn('btn-primary','Zapnúť na tomto zariadení',()=>connect(taskHex(crypto.getRandomValues(new Uint8Array(32))))),
-      code,btn('btn-danger','Pripojiť toto zariadenie',()=>connect(code.value))
-    );
+    panel.appendChild(btn('btn-primary','Zapnúť na tomto zariadení',
+      ()=>connect(taskHex(crypto.getRandomValues(new Uint8Array(32))))));
   }
+
+  const code=el('input',{
+    id:'task-pair-input',type:'text',placeholder:'Párovací kód z druhého zariadenia',
+    'aria-label':'Párovací kód z druhého zariadenia',autocomplete:'off',spellcheck:'false',
+    autocapitalize:'none',
+  });
+  code.value=taskPairDraft;
+  code.oninput=()=>{ taskPairDraft=code.value; };
+  const submit=el('button',{className:'btn btn-danger',type:'submit'},
+    taskSync?'Zmeniť párovací kód':'Pripojiť toto zariadenie');
+  const form=el('form',{className:'task-pair-form'},code,submit);
+  form.onsubmit=e=>{
+    e.preventDefault();
+    connect(code.value);
+  };
+  panel.appendChild(form);
   return el('div',{},panel,el('p',{'data-task-sync-status':'',role:'status'},taskSyncMessage));
 }
 
