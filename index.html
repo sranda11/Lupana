@@ -136,11 +136,9 @@ button{cursor:pointer}
 .tasks-form{display:flex;gap:8px;margin-bottom:20px}
 .tasks-form input{min-width:0}
 .tasks-form button{flex-shrink:0}
-.task-pair-form{display:grid;gap:8px;margin:12px 0}
-.task-pair-form button{justify-self:start}
 .tasks-page h2,.tasks-completed summary{font-size:14px;font-weight:700;margin-bottom:8px}
 .tasks-empty{color:var(--on-surface-var);padding:12px 0}
-.tasks-error{color:var(--error);margin-bottom:12px}
+.tasks-page [data-task-sync-status]:not(:empty){color:var(--on-surface-var);margin-bottom:12px}
 .tasks-row{display:flex;align-items:center;gap:4px;list-style:none;background:var(--surface-low);border:1px solid var(--outline-var);border-radius:12px;margin-bottom:8px}
 .tasks-row label{display:flex;flex:1;min-width:0;align-items:center;gap:10px;padding:10px 0 10px 12px;min-height:46px;cursor:pointer;overflow-wrap:anywhere}
 .tasks-row input{width:20px;height:20px;flex-shrink:0;accent-color:var(--primary-container)}
@@ -5124,12 +5122,12 @@ function renderWorkspace(order){
 // ═══════════════════════════════════
 const TASKS_KEY='lupana-tasks-v1';
 const TASKS_PAIR_KEY='lupana-tasks-pair-v1';
+const tasksRef=db.collection('lupana').doc('tasks');
+let sharedTasks={};
 let taskDraft='';
 let completedTasksOpen=false;
-let taskSync=null;
 let taskSyncMessage='';
-let taskSyncPanelOpen=false;
-let taskPairDraft='';
+let migratingTasks=false;
 
 function readLocalTasks(){
   try{
@@ -5139,33 +5137,10 @@ function readLocalTasks(){
 }
 
 function loadTasks(){
-  const local=readLocalTasks();
-  if(!taskSync) return local;
-  const remote=taskSync.tasks;
-  return [...remote.values(),...local.filter(task=>!remote.has(task.id))]
+  const local=readLocalTasks().filter(task=>!Object.hasOwn(sharedTasks,task.id));
+  return [...Object.values(sharedTasks),...local]
     .filter(task=>!task.deleted)
     .sort((a,b)=>(b.createdAt||0)-(a.createdAt||0));
-}
-
-function taskHex(bytes){
-  return Array.from(bytes,byte=>byte.toString(16).padStart(2,'0')).join('');
-}
-
-async function encryptTask(task,key){
-  const iv=crypto.getRandomValues(new Uint8Array(12));
-  const data=new TextEncoder().encode(JSON.stringify(task));
-  const cipher=await crypto.subtle.encrypt({name:'AES-GCM',iv},key,data);
-  return {iv:btoa(String.fromCharCode(...iv)),body:btoa(String.fromCharCode(...new Uint8Array(cipher)))};
-}
-
-async function decryptTask(id,record,key){
-  try{
-    const bytes=value=>Uint8Array.from(atob(value),char=>char.charCodeAt(0));
-    const data=await crypto.subtle.decrypt({name:'AES-GCM',iv:bytes(record.iv)},key,bytes(record.body));
-    const task=JSON.parse(new TextDecoder().decode(data));
-    if(task.id===id) return task;
-  }catch{}
-  return null;
 }
 
 function setTaskSyncMessage(message){
@@ -5174,113 +5149,72 @@ function setTaskSyncMessage(message){
   if(status) status.textContent=message;
 }
 
-async function startTaskSync(code){
-  code=code.trim().toLowerCase();
-  if(!/^[a-f0-9]{64}$/.test(code)) throw new Error('Zadaj celý párovací kód z druhého zariadenia.');
+async function readPreviouslyPairedTasks(code){
   const raw=Uint8Array.from(code.match(/../g),part=>parseInt(part,16));
   const [key,digest]=await Promise.all([
-    crypto.subtle.importKey('raw',raw,'AES-GCM',false,['encrypt','decrypt']),
+    crypto.subtle.importKey('raw',raw,'AES-GCM',false,['decrypt']),
     crypto.subtle.digest('SHA-256',raw),
   ]);
-  const ref=db.collection('lupana').doc('tasks_'+taskHex(new Uint8Array(digest)));
-  localStorage.setItem(TASKS_PAIR_KEY,code);
-  const sync={code,key,ref,tasks:new Map(),snapshot:0,migrating:false,stop:null};
-  taskSync?.stop?.();
-  taskSync=sync;
-  setTaskSyncMessage('Pripájam úlohy…');
-  sync.stop=ref.onSnapshot({includeMetadataChanges:true},async snap=>{
-    const snapshot=++sync.snapshot;
-    const records=Object.entries(snap.data()?.tasks||{});
-    const tasks=await Promise.all(records.map(([id,record])=>decryptTask(id,record,key)));
-    if(taskSync!==sync||snapshot!==sync.snapshot) return;
-    sync.tasks=new Map(tasks.filter(Boolean).map(task=>[task.id,task]));
-    const local=readLocalTasks();
-    if(local.length&&!snap.metadata.fromCache&&!sync.migrating){
-      sync.migrating=true;
-      try{
-        const now=Date.now();
-        const encrypted=await Promise.all(local.map(async (task,index)=>
-          [task.id,await encryptTask({...task,createdAt:now-index},key)]));
-        await db.runTransaction(async transaction=>{
-          const stored=(await transaction.get(ref)).data()?.tasks||{};
-          const missing=Object.fromEntries(encrypted.filter(([id])=>!Object.hasOwn(stored,id)));
-          if(Object.keys(missing).length) transaction.set(ref,{tasks:missing},{merge:true});
-        });
-        if(taskSync!==sync) return;
-        localStorage.removeItem(TASKS_KEY);
-      }catch{
-        setTaskSyncMessage('Pôvodné úlohy sú stále v tomto prehliadači. Prenos sa skúsi pri ďalšom pripojení.');
-        return;
-      }finally{ sync.migrating=false; }
+  const hex=Array.from(new Uint8Array(digest),byte=>byte.toString(16).padStart(2,'0')).join('');
+  const snapshot=await db.collection('lupana').doc('tasks_'+hex).get({source:'server'});
+  const bytes=value=>Uint8Array.from(atob(value),char=>char.charCodeAt(0));
+  return Promise.all(Object.entries(snapshot.data()?.tasks||{}).map(async ([id,record])=>{
+    const data=await crypto.subtle.decrypt({name:'AES-GCM',iv:bytes(record.iv)},key,bytes(record.body));
+    const task=JSON.parse(new TextDecoder().decode(data));
+    if(task.id!==id) throw new Error('Neplatná uložená úloha');
+    return task;
+  }));
+}
+
+async function migrateExistingTasks(){
+  if(migratingTasks) return;
+  const local=readLocalTasks();
+  const code=localStorage.getItem(TASKS_PAIR_KEY);
+  if(!local.length&&!code) return;
+  migratingTasks=true;
+  try{
+    const previous=code ? await readPreviouslyPairedTasks(code) : [];
+    const tasks=new Map(local.map((task,index)=>[
+      task.id,{...task,createdAt:task.createdAt||parseInt(task.id.slice(0,-4),36)||Date.now()-index},
+    ]));
+    previous.forEach(task=>tasks.set(task.id,task));
+    if(tasks.size){
+      await db.runTransaction(async transaction=>{
+        const stored=(await transaction.get(tasksRef)).data()?.tasks||{};
+        const missing=Object.fromEntries([...tasks].filter(([id])=>!Object.hasOwn(stored,id)));
+        if(Object.keys(missing).length) transaction.set(tasksRef,{tasks:missing},{merge:true});
+      });
     }
-    if(taskSync!==sync||snapshot!==sync.snapshot) return;
+    localStorage.removeItem(TASKS_KEY);
+    localStorage.removeItem(TASKS_PAIR_KEY);
+  }finally{ migratingTasks=false; }
+}
+
+function renderSyncedTasks(){
+  if(appState.subPage!=='tasks') return;
+  const input=document.querySelector('.tasks-form input');
+  const focused=input&&document.activeElement===input;
+  const selection=focused?[input.selectionStart,input.selectionEnd]:null;
+  renderApp();
+  if(selection){
+    const next=document.querySelector('.tasks-form input');
+    next.focus({preventScroll:true});
+    next.setSelectionRange(...selection);
+  }
+}
+
+function startTaskSync(){
+  tasksRef.onSnapshot({includeMetadataChanges:true},snap=>{
+    sharedTasks=snap.data()?.tasks||{};
     setTaskSyncMessage(snap.metadata.hasPendingWrites?'Čaká na synchronizáciu…'
-      :snap.metadata.fromCache?'Offline · zmeny sa odošlú po pripojení':'Úlohy sú synchronizované');
-    if(appState.subPage==='tasks'){
-      const focused=document.activeElement;
-      const selector=focused?.matches('#task-pair-input')?'#task-pair-input'
-        :focused?.matches('.tasks-form input')?'.tasks-form input':null;
-      const selection=selector?[focused.selectionStart,focused.selectionEnd]:null;
-      renderApp();
-      if(selection){
-        const next=document.querySelector(selector);
-        next?.focus({preventScroll:true});
-        next?.setSelectionRange(...selection);
-      }
+      :snap.metadata.fromCache?'Offline · zmeny sa odošlú po pripojení':'');
+    renderSyncedTasks();
+    if(!snap.metadata.fromCache&&!snap.metadata.hasPendingWrites){
+      migrateExistingTasks().then(renderSyncedTasks).catch(()=>{
+        setTaskSyncMessage('Prenos pôvodných úloh sa nepodaril. Skús obnoviť stránku.');
+      });
     }
-  },()=>{
-    if(taskSync===sync) setTaskSyncMessage('Úlohy sa nepodarilo pripojiť. Skús obnoviť stránku.');
-  });
-}
-
-async function writeSyncedTask(task){
-  const sync=taskSync;
-  const encrypted=await encryptTask(task,sync.key);
-  await sync.ref.set({tasks:{[task.id]:encrypted}},{merge:true});
-}
-
-function renderTaskSync(){
-  const panel=el('details',{className:'tasks-completed'});
-  panel.open=taskSyncPanelOpen;
-  panel.ontoggle=()=>{ if(panel.isConnected) taskSyncPanelOpen=panel.open; };
-  panel.appendChild(el('summary',{},'Synchronizácia medzi zariadeniami'));
-  async function connect(value){
-    try{
-      await startTaskSync(value);
-      taskPairDraft='';
-      taskSyncPanelOpen=true;
-      renderApp();
-    }catch(error){ setTaskSyncMessage(error.message||'Pripojenie sa nepodarilo.'); }
-  }
-
-  if(taskSync){
-    panel.appendChild(el('p',{},'Na druhom zariadení otvor Úlohy a zadaj tento kód.'));
-    const code=el('input',{type:'text',readonly:'',value:taskSync.code,'aria-label':'Aktuálny párovací kód'});
-    panel.append(code,btn('btn-danger','Kopírovať kód',async ()=>{
-      try{ await navigator.clipboard.writeText(code.value); setTaskSyncMessage('Párovací kód skopírovaný.'); }
-      catch{ code.select(); }
-    }));
-  }else{
-    panel.appendChild(btn('btn-primary','Zapnúť na tomto zariadení',
-      ()=>connect(taskHex(crypto.getRandomValues(new Uint8Array(32))))));
-  }
-
-  const code=el('input',{
-    id:'task-pair-input',type:'text',placeholder:'Párovací kód z druhého zariadenia',
-    'aria-label':'Párovací kód z druhého zariadenia',autocomplete:'off',spellcheck:'false',
-    autocapitalize:'none',
-  });
-  code.value=taskPairDraft;
-  code.oninput=()=>{ taskPairDraft=code.value; };
-  const submit=el('button',{className:'btn btn-danger',type:'submit'},
-    taskSync?'Zmeniť párovací kód':'Pripojiť toto zariadenie');
-  const form=el('form',{className:'task-pair-form'},code,submit);
-  form.onsubmit=e=>{
-    e.preventDefault();
-    connect(code.value);
-  };
-  panel.appendChild(form);
-  return el('div',{},panel,el('p',{'data-task-sync-status':'',role:'status'},taskSyncMessage));
+  },()=>setTaskSyncMessage('Úlohy sa nepodarilo pripojiť. Skús obnoviť stránku.'));
 }
 
 function renderTasks(){
@@ -5290,7 +5224,6 @@ function renderTasks(){
   const frag=document.createDocumentFragment();
   frag.appendChild(renderTopBar('Úlohy'));
   const wrap=el('main',{className:'tasks-page'});
-  const error=el('p',{className:'tasks-error',role:'alert',hidden:''});
   const input=el('input',{
     type:'text',placeholder:'Napíš novú úlohu',maxlength:'200','aria-label':'Nová úloha',
   });
@@ -5298,25 +5231,9 @@ function renderTasks(){
   input.oninput=()=>{ taskDraft=input.value; };
 
   function updateTask(task){
-    if(taskSync){
-      setTaskSyncMessage('Čaká na synchronizáciu…');
-      writeSyncedTask(task).catch(()=>setTaskSyncMessage('Zmenu sa nepodarilo uložiť. Skús to znova.'));
-      return true;
-    }
-    try{
-      const current=readLocalTasks();
-      const index=current.findIndex(item=>item.id===task.id);
-      if(task.deleted){
-        if(index!==-1) current.splice(index,1);
-      }else if(index===-1) current.unshift(task);
-      else current[index]=task;
-      localStorage.setItem(TASKS_KEY,JSON.stringify(current));
-      return true;
-    }catch{
-      error.textContent='Úlohy sa nepodarilo uložiť. Skús to znova.';
-      error.hidden=false;
-      return false;
-    }
+    setTaskSyncMessage('Čaká na synchronizáciu…');
+    tasksRef.set({tasks:{[task.id]:task}},{merge:true})
+      .catch(()=>setTaskSyncMessage('Zmenu sa nepodarilo uložiť. Skús to znova.'));
   }
 
   const form=el('form',{className:'tasks-form'},input,
@@ -5325,12 +5242,13 @@ function renderTasks(){
     e.preventDefault();
     const text=input.value.trim();
     if(!text){ input.focus(); return; }
-    if(!updateTask({id:uid(),text,done:false,createdAt:Date.now()})) return;
+    updateTask({id:uid(),text,done:false,createdAt:Date.now()});
     taskDraft='';
+    input.value='';
     renderApp();
     document.querySelector('.tasks-form input').focus();
   };
-  wrap.append(renderTaskSync(),form,error,el('h2',{},'Na vybavenie'));
+  wrap.append(form,el('p',{'data-task-sync-status':'',role:'status'},taskSyncMessage),el('h2',{},'Na vybavenie'));
 
   function taskList(items){
     return el('ul',{},items.map(task=>{
@@ -5338,20 +5256,13 @@ function renderTasks(){
       checkbox.checked=task.done;
       checkbox.onchange=()=>{
         if(checkbox.checked) completedTasksOpen=true;
-        const saved=updateTask({...task,done:checkbox.checked});
-        if(saved){
-          renderApp();
-          document.getElementById('task-'+task.id)?.focus();
-        }else checkbox.checked=task.done;
+        updateTask({...task,done:checkbox.checked});
       };
       checkbox.id='task-'+task.id;
       const remove=el('button',{
         className:'tasks-delete',type:'button','aria-label':'Odstrániť úlohu '+task.text,
         onclick:()=>{
-          if(window.confirm('Odstrániť túto úlohu?') &&
-            updateTask({id:task.id,deleted:true})){
-            renderApp();
-          }
+          if(window.confirm('Odstrániť túto úlohu?')) updateTask({id:task.id,deleted:true});
         },
       },msIcon('delete_outline'));
       return el('li',{className:'tasks-row'},el('label',{},checkbox,el('span',{},task.text)),remove);
@@ -5470,10 +5381,7 @@ if('serviceWorker' in navigator){
 
 // Start
 renderApp();
-try{
-  const pairCode=localStorage.getItem(TASKS_PAIR_KEY);
-  if(pairCode) startTaskSync(pairCode).catch(()=>setTaskSyncMessage('Úlohy sa nepodarilo pripojiť.'));
-}catch{}
+startTaskSync();
 </script>
 </body>
 </html>
