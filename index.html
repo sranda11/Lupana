@@ -127,10 +127,27 @@ button{cursor:pointer}
 .progress-fill{height:100%;border-radius:8px;transition:width 0.5s ease}
 /* BOTTOM NAV */
 .bottom-nav{position:fixed;bottom:0;left:50%;transform:translateX(-50%);width:100%;max-width:560px;z-index:50;display:flex;justify-content:space-around;align-items:center;padding:12px 16px 24px;background:rgba(11,19,38,0.92);backdrop-filter:blur(24px);-webkit-backdrop-filter:blur(24px);border-top:1px solid rgba(66,70,85,0.2);box-shadow:0 -10px 40px rgba(0,0,0,0.4)}
-.bottom-nav-item{display:flex;flex-direction:column;align-items:center;gap:3px;background:none;border:none;color:var(--outline);padding:4px 16px;cursor:pointer;transition:color 0.2s}
+.bottom-nav-item{display:flex;flex-direction:column;align-items:center;gap:3px;background:none;border:none;color:var(--outline);flex:1;min-width:0;min-height:44px;padding:4px 0;cursor:pointer;transition:color 0.2s}
 .bottom-nav-item.active{color:var(--primary-container)}
 .bottom-nav-item span.material-symbols-outlined{font-size:24px}
 .bottom-nav-item .nav-lbl{font-size:9px;font-weight:700;text-transform:uppercase;letter-spacing:0.8px;font-family:'Inter',sans-serif}
+.bottom-nav-item:focus-visible,.tasks-page button:focus-visible,.tasks-page summary:focus-visible{outline:2px solid var(--primary);outline-offset:2px}
+.tasks-page{padding:16px}
+.tasks-form{display:flex;gap:8px;margin-bottom:20px}
+.tasks-form input{min-width:0}
+.tasks-form button{flex-shrink:0}
+.tasks-page h2,.tasks-completed summary{font-size:14px;font-weight:700;margin-bottom:8px}
+.tasks-empty{color:var(--on-surface-var);padding:12px 0}
+.tasks-error{color:var(--error);margin-bottom:12px}
+.tasks-row{display:flex;align-items:center;gap:4px;list-style:none;background:var(--surface-low);border:1px solid var(--outline-var);border-radius:12px;margin-bottom:8px}
+.tasks-row label{display:flex;flex:1;min-width:0;align-items:center;gap:10px;padding:10px 0 10px 12px;min-height:46px;cursor:pointer;overflow-wrap:anywhere}
+.tasks-row input{width:20px;height:20px;flex-shrink:0;accent-color:var(--primary-container)}
+.tasks-row input:focus-visible{outline:2px solid var(--primary);outline-offset:2px}
+.tasks-row input:checked + span{color:var(--on-surface-var);text-decoration:line-through}
+.tasks-delete{display:grid;place-items:center;min-width:44px;min-height:44px;color:var(--outline);background:none;border:0;border-radius:12px}
+.tasks-delete:hover{color:var(--error)}
+.tasks-completed{margin-top:16px}
+.tasks-completed summary{cursor:pointer;padding:8px 0}
 @media(max-width:480px){
   .card{padding:18px 16px;margin-bottom:10px}
   .icon-btn{width:36px;height:36px}
@@ -5103,6 +5120,95 @@ function renderWorkspace(order){
 }
 
 // ═══════════════════════════════════
+const TASKS_KEY='lupana-tasks-v1';
+let taskDraft='';
+let completedTasksOpen=false;
+
+function loadTasks(){
+  try{
+    const tasks=JSON.parse(localStorage.getItem(TASKS_KEY));
+    return Array.isArray(tasks) ? tasks : [];
+  }catch{ return []; }
+}
+
+function renderTasks(){
+  const tasks=loadTasks();
+  const openTasks=tasks.filter(task=>!task.done);
+  const completedTasks=tasks.filter(task=>task.done);
+  const frag=document.createDocumentFragment();
+  frag.appendChild(renderTopBar('Úlohy'));
+  const wrap=el('main',{className:'tasks-page'});
+  const error=el('p',{className:'tasks-error',role:'alert',hidden:''});
+  const input=el('input',{
+    type:'text',placeholder:'Napíš novú úlohu',maxlength:'200','aria-label':'Nová úloha',
+  });
+  input.value=taskDraft;
+  input.oninput=()=>{ taskDraft=input.value; };
+
+  function updateTasks(update){
+    try{
+      localStorage.setItem(TASKS_KEY,JSON.stringify(update(loadTasks())));
+    }catch{
+      error.textContent='Úlohy sa nepodarilo uložiť. Skús to znova.';
+      error.hidden=false;
+      return false;
+    }
+    return true;
+  }
+
+  const form=el('form',{className:'tasks-form'},input,
+    el('button',{className:'btn btn-primary',type:'submit'},'Pridať'));
+  form.onsubmit=e=>{
+    e.preventDefault();
+    const text=input.value.trim();
+    if(!text){ input.focus(); return; }
+    if(!updateTasks(current=>[{id:uid(),text,done:false},...current])) return;
+    taskDraft='';
+    renderApp();
+    document.querySelector('.tasks-form input').focus();
+  };
+  wrap.append(form,error,el('h2',{},'Na vybavenie'));
+
+  function taskList(items){
+    return el('ul',{},items.map(task=>{
+      const checkbox=el('input',{type:'checkbox'});
+      checkbox.checked=task.done;
+      checkbox.onchange=()=>{
+        if(checkbox.checked) completedTasksOpen=true;
+        const saved=updateTasks(current=>current.map(item=>item.id===task.id
+          ? {...item,done:checkbox.checked} : item));
+        if(saved){
+          renderApp();
+          document.getElementById('task-'+task.id)?.focus();
+        }else checkbox.checked=task.done;
+      };
+      checkbox.id='task-'+task.id;
+      const remove=el('button',{
+        className:'tasks-delete',type:'button','aria-label':'Odstrániť úlohu '+task.text,
+        onclick:()=>{
+          if(window.confirm('Odstrániť túto úlohu?') &&
+            updateTasks(current=>current.filter(item=>item.id!==task.id))){
+            renderApp();
+          }
+        },
+      },msIcon('delete_outline'));
+      return el('li',{className:'tasks-row'},el('label',{},checkbox,el('span',{},task.text)),remove);
+    }));
+  }
+
+  wrap.appendChild(openTasks.length ? taskList(openTasks)
+    : el('p',{className:'tasks-empty'},'Nemáš žiadne otvorené úlohy.'));
+  if(completedTasks.length){
+    const details=el('details',{className:'tasks-completed'},
+      el('summary',{},'Hotové ('+completedTasks.length+')'),taskList(completedTasks));
+    details.open=completedTasksOpen;
+    details.ontoggle=()=>{ if(details.isConnected) completedTasksOpen=details.open; };
+    wrap.appendChild(details);
+  }
+  frag.appendChild(wrap);
+  return frag;
+}
+
 function renderApp(){
   const app=document.getElementById('app');
   app.innerHTML='';
@@ -5122,6 +5228,7 @@ function renderApp(){
   else if(subPage==='nakupOrder') content=renderNakupOrder();
   else if(subPage==='nakupMerge') content=renderNakupMerge();
   else if(subPage==='sklad') content=renderSklad();
+  else if(subPage==='tasks') content=renderTasks();
   else if(subPage==='backup') content=renderBackup();
   else if(page==='new'||page==='edit') content=renderForm(page==='edit');
   else if(page==='detail') content=renderDetail();
@@ -5130,11 +5237,12 @@ function renderApp(){
   app.appendChild(content);
   app.appendChild(renderModals());
 
-  // ── Bottom Nav (list page only) ──
-  if(!subPage&&(page==='list'||page==='new'||page==='edit'||page==='detail')){
-    const bnav=el('nav',{className:'bottom-nav'});
+  // ── Bottom Nav ──
+  if(subPage==='tasks'||(!subPage&&(page==='list'||page==='new'||page==='edit'||page==='detail'))){
+    const bnav=el('nav',{className:'bottom-nav','aria-label':'Hlavná navigácia'});
     function bnItem(icon,label,active,onclick,badge){
       const btn=el('button',{className:'bottom-nav-item'+(active?' active':''),style:{position:'relative'}});
+      if(active) btn.setAttribute('aria-current','page');
       const ico=msIcon(icon,active);
       const icoWrap=el('div',{style:{position:'relative',display:'inline-flex'}});
       icoWrap.appendChild(ico);
@@ -5148,7 +5256,7 @@ function renderApp(){
       return btn;
     }
     const onList=page==='list'&&!subPage;
-    const onNew=page==='new';
+    const onNew=page==='new'&&!subPage;
     const onSklad=subPage==='sklad';
     const onNakup=subPage==='nakupMerge'||subPage==='nakup';
     const skladBadge=(appState.data.sklad||[]).filter(i=>i.qty<=i.minQty).length;
@@ -5158,6 +5266,11 @@ function renderApp(){
       bnItem('add_circle','Nová',onNew,()=>setState({page:'new',subPage:null})),
       bnItem('shopping_cart','Košík',onNakup,()=>setState({subPage:'nakupMerge',nakupSelected:[],nakupMergeChecked:{}}),nakupBadge),
       bnItem('inventory_2','Sklad',onSklad,()=>setState({subPage:'sklad',page:'list'}),skladBadge),
+      bnItem('checklist','Úlohy',subPage==='tasks',()=>{
+        if(subPage==='tasks') return;
+        setState({page:'list',subPage:'tasks',selectedCard:null});
+        window.scrollTo(0,0);
+      }),
     );
     app.appendChild(bnav);
   }
