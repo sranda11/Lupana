@@ -1,10 +1,11 @@
 // LUPANA Service Worker — offline-first PWA
-const CACHE = 'lupana-v3';
+const CACHE = 'lupana-v4';
 
 // App shell — pre-cache on install
 const PRECACHE = [
   './index.html',
   './manifest.json',
+  './task-push.js',
 ];
 
 // External origins to cache at runtime (fonts, Firebase SDK, CDN libs)
@@ -79,4 +80,26 @@ self.addEventListener('fetch', e => {
       })
     );
   }
+});
+
+self.addEventListener('push', event => {
+  event.waitUntil(self.registration.showNotification('Nová úloha v Lupane', {
+    body:'Vytlačiť pre Mišku',
+    tag:'lupana-print',
+  }));
+});
+
+self.addEventListener('notificationclick', event => {
+  event.notification.close();
+  event.waitUntil((async () => {
+    const scope = self.registration.scope;
+    const windows = await self.clients.matchAll({type:'window', includeUncontrolled:true});
+    const client = windows.find(window => window.url.startsWith(scope));
+    if (client) {
+      client.postMessage({type:'open-tasks'});
+      await client.focus();
+    } else {
+      await self.clients.openWindow(new URL('./index.html?view=tasks', scope).href);
+    }
+  })());
 });
