@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="sk">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0b1326">
+  <title>Komunikácia · Lupana</title>
+  <link rel="stylesheet" href="./order-mail.css">
+  <style>
+    :root{color-scheme:dark;--bg:#0b1326;--surface-low:#131b2e;--surface-high:#222a3d;--primary:#b0c6ff;--primary-container:#558dff;--on-primary-container:#081f46;--on-surface:#dae2fd;--on-surface-var:#c2c6d7;--outline-var:#424655}
+    *{box-sizing:border-box}
+    body{margin:0 auto;max-width:560px;background:var(--bg);color:var(--on-surface);font:15px/1.5 system-ui,sans-serif}
+    header{padding:16px;border-bottom:1px solid var(--outline-var)}
+    h1{font-size:23px;margin:6px 0 0}
+    a{color:var(--primary)}
+    input,select,textarea{width:100%;border:1px solid var(--outline-var);border-radius:10px;padding:10px;background:var(--bg);color:var(--on-surface);font:inherit}
+    .btn{min-height:44px;border:0;border-radius:10px;padding:8px 13px;color:inherit;font:inherit;font-weight:650;cursor:pointer}
+    .btn-primary{background:var(--primary-container);color:var(--on-primary-container)}
+    #order-picker{padding:14px 16px}
+    #order-picker label{display:grid;gap:6px}
+  </style>
+  <script defer src="./order-mail.js"></script>
+</head>
+<body>
+  <header>
+    <a href="./index.html">← Lupana</a>
+    <h1>Komunikácia k zákazkám</h1>
+  </header>
+  <div id="order-picker"></div>
+  <main id="communication"></main>
+  <script>
+    function el(tag, attrs, ...children) {
+      const node = document.createElement(tag);
+      for (const [key, value] of Object.entries(attrs || {})) {
+        if (key === 'className') node.className = value;
+        else if (key.startsWith('on')) node[key] = value;
+        else node.setAttribute(key, value);
+      }
+      for (const child of children.flat(Infinity)) {
+        if (child != null && child !== false) node.append(child);
+      }
+      return node;
+    }
+
+    function startCommunication() {
+      const picker = document.getElementById('order-picker');
+      const main = document.getElementById('communication');
+      let data;
+      try { data = JSON.parse(localStorage.getItem('zakazky-pro-v1')); } catch {}
+      const orders = [...(data?.orders || []), ...(data?.archive || [])].filter(order => order?.id);
+      if (!orders.length) {
+        picker.replaceChildren(el('p', {}, 'Otvor ', el('a', {href:'./index.html'}, 'Lupanu'),
+          ' v tomto prehliadači, počkaj na načítanie zákaziek a potom sa sem vráť.'));
+        main.replaceChildren();
+        return;
+      }
+
+      const select = el('select', {'aria-label':'Zákazka'}, el('option', {value:''}, 'Vyber zákazku'));
+      for (const order of orders) {
+        const name = [order.title, order.customerName].filter(Boolean).join(' · ');
+        select.append(el('option', {value:order.id}, name || 'Zákazka bez názvu'));
+      }
+      picker.replaceChildren(el('label', {}, 'Zákazka', select));
+
+      function showOrder() {
+        const id = new URLSearchParams(location.hash.slice(1)).get('zakazka');
+        const order = orders.find(item => item.id === id);
+        select.value = order?.id || '';
+        main.replaceChildren(...(order ? [renderOrderMail(order)] : []));
+      }
+
+      select.onchange = () => {
+        location.hash = select.value ? new URLSearchParams({zakazka:select.value}).toString() : '';
+      };
+      window.onhashchange = showOrder;
+      showOrder();
+    }
+
+    window.addEventListener('DOMContentLoaded', startCommunication);
+  </script>
+</body>
+</html>

@@ -1,11 +1,13 @@
 // LUPANA Service Worker — offline-first PWA
-const CACHE = 'lupana-v4';
+const CACHE = 'lupana-v5';
 
 // App shell — pre-cache on install
 const PRECACHE = [
   './index.html',
   './manifest.json',
   './task-push.js',
+  './order-mail.js',
+  './order-mail.css',
 ];
 
 // External origins to cache at runtime (fonts, Firebase SDK, CDN libs)
