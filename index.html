@@ -2579,7 +2579,7 @@ function renderPrilohy(order){
 // MATERIAL ICON HELPER
 // ═══════════════════════════════════
 // Emoji fallbacks pre prípad že Material Symbols font sa nenačíta
-const _msEmoji={edit:'✏️',edit_square:'📝',layers:'🧱',shopping_cart:'🛒',content_cut:'✂️',schedule:'⏱',attach_file:'📎',arrow_back:'←',add:'＋',add_circle:'＋',search:'🔍',chevron_right:'›',sync:'↻',inventory_2:'📦',photo_camera:'📷',image:'🖼',picture_as_pdf:'📄',grid_on:'⊞',undo:'↩',delete_sweep:'🗑',save:'💾',open_with:'✥',gesture:'✍️',arrow_forward:'→',calendar_month:'📅',timer:'⏱',home:'⌂',check:'✓',close:'✕',more_vert:'⋮',ink_eraser:'⌫',space_dashboard:'⊟',draw:'✏️'};
+const _msEmoji={edit:'✏️',edit_square:'📝',mail:'✉️',layers:'🧱',shopping_cart:'🛒',content_cut:'✂️',schedule:'⏱',attach_file:'📎',arrow_back:'←',add:'＋',add_circle:'＋',search:'🔍',chevron_right:'›',sync:'↻',inventory_2:'📦',photo_camera:'📷',image:'🖼',picture_as_pdf:'📄',grid_on:'⊞',undo:'↩',delete_sweep:'🗑',save:'💾',open_with:'✥',gesture:'✍️',arrow_forward:'→',calendar_month:'📅',timer:'⏱',home:'⌂',check:'✓',close:'✕',more_vert:'⋮',ink_eraser:'⌫',space_dashboard:'⊟',draw:'✏️'};
 function msIcon(name,fill=false){
   const s=el('span',{className:'material-symbols-outlined'});
   s.setAttribute('data-icon',name);
@@ -3092,6 +3092,11 @@ function renderList(){
     if(nbHasUnresolved){ const badge=el('span',{className:'badge'},String(unresolved)); nb.appendChild(badge); }
     nb.onclick=e=>{ e.stopPropagation(); setState({selId:o.id,tab:'notes',page:'detail'}); };
 
+    const mailParams=new URLSearchParams({zakazka:o.id});
+    const mailb=el('a',{className:'icon-btn',href:'./komunikacia.html#'+mailParams,
+      'aria-label':'Komunikácia k zákazke',title:'Komunikácia k zákazke',style:{textDecoration:'none'}},msIcon('mail'));
+    mailb.onclick=e=>e.stopPropagation();
+
     const matb=el('button',{className:'icon-btn',style:{cursor:'pointer',color:'var(--outline)',background:'transparent',border:'1px solid rgba(255,255,255,0.07)'}});
     matb.appendChild(msIcon('layers',false));
     matb.onclick=e=>{ e.stopPropagation(); setState({selId:o.id,tab:'materials',showMatForm:true,page:'detail'}); };
@@ -3139,7 +3144,7 @@ function renderList(){
     editb.appendChild(msIcon('edit',false));
     editb.onclick=e=>{ e.stopPropagation(); setState({selId:o.id,tab:'info',page:'edit',editFrom:'list'}); };
 
-    ab2.append(nb,matb,cartb,porezb,wsb,timeb,attb,editb);
+    ab2.append(nb,mailb,matb,cartb,porezb,wsb,timeb,attb,editb);
     card.appendChild(ab2);
 
     // ── Drag & Drop (touch + mouse) ──────────────────────────
