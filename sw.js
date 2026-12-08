@@ -1,5 +1,5 @@
 // LUPANA Service Worker — offline-first PWA
-const CACHE = 'lupana-v6';
+const CACHE = 'lupana-v7';
 
 // App shell — pre-cache on install
 const PRECACHE = [

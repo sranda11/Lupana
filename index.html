@@ -100,8 +100,9 @@ button{cursor:pointer}
 .summary-card .val{font-family:'Manrope',sans-serif;font-weight:800;font-size:13px;letter-spacing:-0.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .summary-card .unit{font-size:9px;font-weight:600;margin-top:1px}
 /* ACTION BAR */
-.action-bar{margin-top:16px;padding-top:16px;border-top:1px solid rgba(66,70,85,0.2);display:flex;align-items:center;justify-content:flex-start;gap:6px;flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none}
-.action-bar::-webkit-scrollbar{display:none}
+.action-bar{margin-top:16px;padding-top:16px;border-top:1px solid rgba(66,70,85,0.2);display:flex;align-items:center;justify-content:flex-start;gap:6px;min-width:0}
+.action-bar-scroll{display:flex;flex:1;min-width:0;gap:inherit;overflow-x:auto;scrollbar-width:none}
+.action-bar-scroll::-webkit-scrollbar{display:none}
 /* ICON BUTTONS */
 .icon-btn{background:transparent;border:1px solid rgba(255,255,255,0.07);border-radius:12px;color:var(--outline);width:38px;height:38px;display:flex;align-items:center;justify-content:center;position:relative;flex-shrink:0;transition:all 0.18s;cursor:pointer}
 .icon-btn:hover{background:rgba(255,255,255,0.06);border-color:var(--outline-var);color:var(--on-surface-var);transform:scale(1.07)}
@@ -156,9 +157,12 @@ button{cursor:pointer}
   .summary-card .val{font-size:12px}
 }
 </style>
+<link rel="stylesheet" href="./order-mail.css">
 </head>
 <body>
 <div id="app"></div>
+
+<script src="./order-mail.js"></script>
 
 <!-- Firebase compat -->
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
@@ -3084,7 +3088,7 @@ function renderList(){
     const ab2=el('div',{className:'action-bar',style:{borderTop:'1px solid rgba(255,255,255,0.05)',paddingTop:'8px',marginTop:'2px'}});
 
     // Left action group
-    const abLeft=el('div',{style:{display:'flex',gap:'4px'}});
+    const abLeft=el('div',{className:'action-bar-scroll','data-noswipe':'1'});
     // Note btn with badge
     const nbHasUnresolved=unresolved>0;
     const nb=el('button',{className:'icon-btn',style:{cursor:'pointer',position:'relative',color:nbHasUnresolved?'var(--error)':'var(--outline)',background:nbHasUnresolved?'rgba(255,71,71,0.1)':'transparent',border:`1px solid ${nbHasUnresolved?'rgba(255,71,71,0.2)':'rgba(255,255,255,0.07)'}`}});
@@ -3092,10 +3096,13 @@ function renderList(){
     if(nbHasUnresolved){ const badge=el('span',{className:'badge'},String(unresolved)); nb.appendChild(badge); }
     nb.onclick=e=>{ e.stopPropagation(); setState({selId:o.id,tab:'notes',page:'detail'}); };
 
-    const mailParams=new URLSearchParams({zakazka:o.id});
-    const mailb=el('a',{className:'icon-btn',href:'./komunikacia.html#'+mailParams,
-      'aria-label':'Komunikácia k zákazke',title:'Komunikácia k zákazke',style:{textDecoration:'none'}},msIcon('mail'));
-    mailb.onclick=e=>e.stopPropagation();
+    const mailb=el('button',{className:'icon-btn',type:'button',
+      'aria-label':'Komunikácia k zákazke',title:'Komunikácia k zákazke'},msIcon('mail'));
+    mailb.onclick=e=>{
+      e.stopPropagation();
+      setState({subPage:'orderMail',selId:o.id,selectedCard:null});
+      window.scrollTo(0,0);
+    };
 
     const matb=el('button',{className:'icon-btn',style:{cursor:'pointer',color:'var(--outline)',background:'transparent',border:'1px solid rgba(255,255,255,0.07)'}});
     matb.appendChild(msIcon('layers',false));
@@ -3140,11 +3147,12 @@ function renderList(){
     if(attHas){ const ab3=el('span',{className:'badge',style:{background:'var(--primary-container)',color:'var(--on-primary)'}},String(attCnt)); attb.appendChild(ab3); }
     attb.onclick=e=>{ e.stopPropagation(); setState({selId:o.id,tab:'prilohy',page:'detail'}); };
 
-    const editb=el('button',{className:'icon-btn',style:{cursor:'pointer',color:'var(--outline)',background:'transparent',border:'1px solid rgba(255,255,255,0.07)'}});
+    const editb=el('button',{className:'icon-btn','aria-label':'Upraviť zákazku',title:'Upraviť zákazku',style:{cursor:'pointer',color:'var(--outline)',background:'transparent',border:'1px solid rgba(255,255,255,0.07)'}});
     editb.appendChild(msIcon('edit',false));
     editb.onclick=e=>{ e.stopPropagation(); setState({selId:o.id,tab:'info',page:'edit',editFrom:'list'}); };
 
-    ab2.append(nb,mailb,matb,cartb,porezb,wsb,timeb,attb,editb);
+    abLeft.append(nb,mailb,matb,cartb,porezb,wsb,timeb,attb);
+    ab2.append(abLeft,editb);
     card.appendChild(ab2);
 
     // ── Drag & Drop (touch + mouse) ──────────────────────────
@@ -3209,7 +3217,7 @@ function renderList(){
 
     // Touch events
     card.addEventListener('touchstart',e=>{
-      if(e.touches.length!==1) return;
+      if(e.touches.length!==1||e.target.closest('[data-noswipe]')) return;
       const t=e.touches[0];
       longPressTimer=setTimeout(()=>startDrag(t.clientX,t.clientY),450);
     },{passive:true});
@@ -5303,6 +5311,14 @@ function renderApp(){
   else if(subPage==='customers') content=renderCustomers();
   else if(subPage==='archive') content=renderArchive();
   else if(subPage==='nakup') content=renderNakup();
+  else if(subPage==='orderMail'){
+    const order=(appState.data.orders||[]).find(o=>o.id===appState.selId);
+    content=document.createDocumentFragment();
+    const back=()=>setState({subPage:null,page:'list',selectedCard:order?.id||null});
+    content.append(renderTopBar(order ? 'Komunikácia · '+(order.title||order.customerName||'Zákazka') : 'Komunikácia',back));
+    if(order) content.append(renderOrderMail(order));
+    else content.append(el('p',{className:'order-mail'},'Zákazka už nie je dostupná.'));
+  }
   else if(subPage==='workspace') content=renderWorkspace((appState.data.orders||[]).find(o=>o.id===appState.selId)||{});
   else if(subPage==='nakupOrder') content=renderNakupOrder();
   else if(subPage==='nakupMerge') content=renderNakupMerge();
