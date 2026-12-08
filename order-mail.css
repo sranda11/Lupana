@@ -23,3 +23,12 @@
 .order-mail :target{outline:2px solid var(--primary)}
 .order-mail .btn-ghost,.order-mail-overview .btn-ghost,.order-mail-archive-button{background:var(--surface-high);color:var(--on-surface);border:1px solid var(--outline-var)}
 .order-mail :disabled{opacity:.55;cursor:default}
+.order-mail-picker-options{display:grid;justify-items:start;gap:8px;margin-top:8px;width:100%}
+.order-mail-picker-options details{width:100%}
+.order-mail-search{display:flex;gap:8px;width:100%}
+.order-mail-search input{min-width:0;flex:1}
+.order-mail-search button{flex-shrink:0}
+.order-mail-choice{display:grid;text-align:left;gap:3px;width:100%;padding:10px 12px;border:1px solid var(--outline-var);border-radius:10px;background:var(--surface-high);color:var(--on-surface);font:inherit;overflow-wrap:anywhere;cursor:pointer}
+.order-mail-choice:active{border-color:var(--primary)}
+
+.order-mail > [role=status]:empty{display:none}

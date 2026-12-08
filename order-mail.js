@@ -119,7 +119,8 @@ const orderMail = (() => {
   }
 
   function header(payload, name) {
-    return payload.headers?.find(item => item.name.toLowerCase() === name)?.value || '';
+    const key = name.toLowerCase();
+    return payload?.headers?.find(item => item.name.toLowerCase() === key)?.value || '';
   }
 
   function gmailLink(id, email) {
@@ -332,8 +333,10 @@ const orderMail = (() => {
     content.style.padding = '0';
     wrap.append(status, content);
     let running = false;
-    let searching = false;
-    let query = order.customerEmail || order.customerName || '';
+    let pickerOpen = false;
+    let setupOpen = false;
+    const initialQuery = (order.customerEmail || order.customerName || '').trim();
+    let query = initialQuery;
     let results;
     let pageToken;
     let google;
@@ -343,10 +346,13 @@ const orderMail = (() => {
     async function run(work) {
       if (running) return;
       running = true;
+      const session = authorization;
       show('');
       try { await work(); }
-      catch (error) { show(error?.message || 'Operácia sa nepodarila.'); }
-      finally { running = false; }
+      catch (error) {
+        if (session && !connected() && wrap.isConnected) await load();
+        show(error?.message || 'Operácia sa nepodarila.');
+      } finally { running = false; }
     }
 
     async function load() {
@@ -371,7 +377,7 @@ const orderMail = (() => {
     function summaryPanel(record) {
       const points = record.summary.filter(item => item.text);
       const highlights = excerpts(record.messages);
-      const hasNewMail = points.length && record.messages.some(message => !(record.summaryMessageIds || []).includes(message.id));
+      const hasNewMail = points.length > 0 && record.messages.some(message => !(record.summaryMessageIds || []).includes(message.id));
       const list = el('ul', {className: 'order-mail-lines'}, points.map(item => el('li', {},
         el('strong', {}, labels[item.slot]), ' · ', item.text, ' ',
         item.messageId && sourceButton(wrap, item.messageId, 'Zdroj'))));
@@ -468,6 +474,7 @@ const orderMail = (() => {
         if (!body.value.trim()) { show('Vlož text mailu.'); return; }
         run(async () => {
           const source = checkedGmailUrl(link.value.trim());
+          pickerOpen = false;
           await edit(draft => {
             if (source && draft.messages.some(message => message.source === source && message.body === body.value.trim())) return;
             draft.messages.push({
@@ -481,101 +488,164 @@ const orderMail = (() => {
       return form;
     }
 
-    function gmailPanel(record) {
-      const area = el('details', {}, el('summary', {}, 'Priradiť vlákno z Gmailu'));
-      area.open = searching;
-      area.ontoggle = () => { if (area.isConnected) searching = area.open; };
-      const form = el('div', {className: 'order-mail-form'});
+    async function find(value, next = false, tryRecent = false) {
+      show('Načítavam vlákna z Gmailu…');
+      const session = authorization;
+      const response = await gmail('threads', {q: value || '-in:drafts', maxResults: 10, ...(next && {pageToken})}, session);
+      const threads = await Promise.all((response.threads || []).map(thread =>
+        gmail('threads/' + encodeURIComponent(thread.id), {format: 'metadata'}, session, true)));
+      const found = threads.filter(Boolean).flatMap(thread => {
+        const message = (thread.messages || []).filter(item =>
+          !item.labelIds?.some(label => ['DRAFT', 'SPAM', 'TRASH'].includes(label))).at(-1);
+        if (!message) return [];
+        return [{
+          id: thread.id, subject: header(message.payload, 'Subject'), sender: header(message.payload, 'From'),
+          snippet: asPlainText(thread.snippet || ''), at: Number(message.internalDate) || 0,
+        }];
+      });
+      if (!found.length && value && tryRecent) return find('');
+      results = next ? [...results, ...found] : found;
+      pageToken = response.nextPageToken || '';
+      query = value;
+      await load();
+      show('');
+    }
+
+    function gmailSetup() {
+      const setup = el('details', {}, el('summary', {}, 'Nastaviť Gmail'));
+      setup.open = setupOpen;
+      setup.ontoggle = () => { if (setup.isConnected) setupOpen = setup.open; };
+      const clientId = textField(localStorage.getItem(clientKey), 256);
+      const form = el('form', {className: 'order-mail-form'},
+        field('Google Client ID', clientId),
+        el('a', {href:'https://github.com/sranda11/Lupana#pracovný-gmail', target:'_blank', rel:'noopener noreferrer'}, 'Ako pripojiť pracovný Gmail'),
+        el('button', {type:'submit', className:'btn btn-ghost'}, 'Uložiť nastavenie'));
+      form.onsubmit = event => {
+        event.preventDefault();
+        const value = clientId.value.trim();
+        if (!/^\d+-[a-z\d-]+\.apps\.googleusercontent\.com$/i.test(value)) {
+          show('Vlož platné Google Client ID.');
+          return;
+        }
+        run(async () => {
+          localStorage.setItem(clientKey, value);
+          setupOpen = false;
+          await load();
+        });
+      };
+      setup.append(form);
+      return setup;
+    }
+
+    function gmailOptions() {
+      const choices = el('div', {className:'order-mail-picker-options'});
       if (!connected()) {
-        const setup = el('details', {}, el('summary', {}, 'Nastavenie Google pripojenia'));
-        const clientId = textField(localStorage.getItem(clientKey), 256);
-        setup.append(field('OAuth Client ID pre web', clientId),
-          meta('V Google Cloud povoľ Gmail API, pridaj pracovný účet medzi testovacích používateľov a nastav pôvod ' + location.origin + '.'),
-          action('Uložiť Client ID', () => {
-            const value = clientId.value.trim();
-            if (!/^\d+-[a-z\d-]+\.apps\.googleusercontent\.com$/i.test(value)) {
-              show('Vlož platné Google OAuth Client ID pre web.');
-              return;
-            }
-            run(async () => {
-              localStorage.setItem(clientKey, value);
-              await load();
-            });
-          }));
         const saved = localStorage.getItem(clientKey);
-        setup.open = !saved;
-        form.append(setup);
         if (saved) {
-          const button = action('Pripojiť pracovný Gmail', () => run(async () => {
+          const button = action('Pripojiť Gmail a zobraziť vlákna', () => run(async () => {
             await connect(google, saved);
-            await load();
-            await sync(record);
+            await find(initialQuery, false, true);
           }), true);
           button.disabled = !google;
-          form.append(button);
+          choices.append(button);
           if (!google) googleClient().then(api => {
             google = api;
             button.disabled = false;
           }).catch(error => show(error.message));
+        } else {
+          choices.append(meta('Pracovný Gmail ešte nie je pripojený. Zatiaľ môžeš uložiť odkaz na vlákno.'));
         }
-      } else {
-        const search = textField(query, 250);
-        search.type = 'search';
-        const searchForm = el('form', {className: 'order-mail-form'}, field('Hľadať v pracovnom Gmaile', search),
-          el('button', {type: 'submit', className: 'btn btn-primary'}, 'Nájsť vlákna'));
-        async function find(next) {
-          const value = search.value.trim();
-          if (!value) { show('Zadaj klienta, adresu alebo predmet.'); return; }
-          show('Hľadám mailové vlákna…');
-          const response = await gmail('threads', {q: value, maxResults: 10, ...(next && {pageToken})});
-          const threads = await Promise.all((response.threads || []).map(thread =>
-            gmail('threads/' + encodeURIComponent(thread.id), {format: 'metadata'}, authorization, true)));
-          const found = threads.filter(Boolean).flatMap(thread => {
-            const message = (thread.messages || []).filter(item =>
-              !item.labelIds?.some(label => ['DRAFT', 'SPAM', 'TRASH'].includes(label))).at(-1);
-            if (!message) return [];
-            return [{
-              id: thread.id, subject: header(message.payload, 'Subject'), sender: header(message.payload, 'From'),
-              snippet: asPlainText(thread.snippet || ''), at: Number(message.internalDate) || 0,
-            }];
+        return choices;
+      }
+
+      const search = textField(query, 250);
+      search.type = 'search';
+      search.placeholder = 'E-mail, meno alebo predmet';
+      search.setAttribute('aria-label', 'Hľadať v Gmaile');
+      const form = el('form', {className:'order-mail-search'}, search,
+        el('button', {type:'submit', className:'btn btn-ghost'}, 'Hľadať'));
+      form.onsubmit = event => { event.preventDefault(); run(() => find(search.value.trim())); };
+      choices.append(form);
+      if (query) choices.append(action('Posledné vlákna', () => run(() => find(''))));
+      return choices;
+    }
+
+    function linkForm() {
+      const input = el('input', {type:'url', maxlength:2048, required:'', placeholder:'https://mail.google.com/…'});
+      const form = el('form', {className:'order-mail-form'}, field('Odkaz na vlákno z Gmailu', input),
+        el('button', {type:'submit', className:'btn btn-primary'}, 'Pridať odkaz'));
+      form.onsubmit = event => {
+        event.preventDefault();
+        run(async () => {
+          const source = checkedGmailUrl(input.value.trim());
+          if (!source) return;
+          pickerOpen = false;
+          await edit(draft => {
+            const links = draft.links ||= [];
+            if (!links.includes(source)) links.push(source);
           });
-          results = next ? [...results, ...found] : found;
-          pageToken = response.nextPageToken || '';
-          query = value;
-          await load();
-          show('');
-        }
-        searchForm.onsubmit = event => { event.preventDefault(); run(() => find(false)); };
-        form.append(meta('Pripojené info@lupana.sk'), searchForm);
-        if (results) {
-          if (!results.length) form.append(meta('Nenašli sa žiadne vlákna.'));
-          for (const result of results) {
-            const attached = record.threads.some(thread => thread.id === result.id);
-            const add = action(attached ? 'Priradené' : 'Priradiť k zákazke', () => run(async () => {
+          show('Odkaz na vlákno je priradený.');
+        });
+      };
+      return form;
+    }
+
+    function pickerPanel(record) {
+      const section = panel('Komunikácia');
+      const toggle = action(pickerOpen ? 'Zavrieť výber' : 'Pridať vlákno', () => {
+        pickerOpen = !pickerOpen;
+        const shouldFind = pickerOpen && connected() && !results;
+        paint(record, true);
+        if (shouldFind) run(() => find(initialQuery, false, true));
+      }, !pickerOpen);
+      toggle.setAttribute('aria-expanded', String(pickerOpen));
+      toggle.setAttribute('aria-controls', 'order-mail-picker');
+      toggle.dataset.mailPickerToggle = '';
+      section.append(toggle);
+      if (!pickerOpen) return section;
+      const choices = el('div', {id:'order-mail-picker', className:'order-mail-picker-options'}, gmailOptions());
+      if (connected() && results) {
+        if (!results.length) choices.append(meta('Žiadne vlákna. Skús iný e-mail alebo predmet.'));
+        for (const result of results) {
+          const attached = record.threads.some(thread => thread.id === result.id);
+          const title = result.subject || 'Bez predmetu';
+          const row = el('button', {
+            type:'button', className:'order-mail-choice',
+            'aria-label': attached ? title + ' – priradené' : 'Pridať vlákno: ' + title,
+            onclick: () => run(async () => {
               const session = authorization;
-              const response = await gmail('threads/' + encodeURIComponent(result.id), {format: 'full'}, session);
+              const response = await gmail('threads/' + encodeURIComponent(result.id), {format:'full'}, session);
               const thread = parseThread(response, session);
               if (!thread.messages.length) throw new Error('Vo vlákne nie sú dostupné správy.');
+              pickerOpen = false;
               await edit(draft => mergeThread(draft, thread, true));
               show('Vlákno je priradené k zákazke.');
-            }));
-            add.disabled = attached;
-            form.append(el('div', {className: 'order-mail-result'}, el('strong', {}, result.subject || 'Bez predmetu'),
-              meta([result.sender, result.at && dateFormat.format(result.at)].filter(Boolean).join(' · ')),
-              meta(result.snippet), actions(add)));
-          }
-          if (pageToken) form.append(action('Ďalšie vlákna', () => run(() => find(search.value.trim() === query))));
+            }),
+          }, el('strong', {}, title),
+          meta([result.sender, result.at && dateFormat.format(result.at)].filter(Boolean).join(' · ')),
+          meta(attached ? 'Priradené' : result.snippet));
+          row.disabled = attached;
+          choices.append(row);
         }
+        if (pageToken) choices.append(action('Ďalšie vlákna', () => run(() => find(query, true))));
       }
-      area.append(form);
-      return area;
+      choices.append(el('details', {}, el('summary', {}, 'Vložiť odkaz z Gmailu'), linkForm()),
+        el('details', {}, el('summary', {}, 'Vložiť text správy'), manualForm()));
+      if (!connected()) choices.append(gmailSetup());
+      section.append(choices);
+      return section;
     }
 
     function conversationPanel(record, addChange) {
       const messages = ordered(record.messages);
-      const conversation = panel('Mailové správy', !messages.length && meta('Priraď vlákno z Gmailu alebo vlož správu ručne.'));
-      conversation.append(gmailPanel(record),
-        el('details', {}, el('summary', {}, 'Vložiť mail ručne'), manualForm()));
+      const links = record.links || [];
+      const conversation = panel('Mailové správy', !messages.length && !links.length && meta('Zatiaľ bez správ.'));
+      links.forEach((source, index) => {
+        conversation.append(actions(gmailSource(source, links.length > 1 ? 'Vlákno v Gmaile ' + (index + 1) : 'Vlákno v Gmaile'),
+          action('Odpojiť odkaz', () => run(() => edit(draft => {
+            draft.links = (draft.links || []).filter(link => link !== source);
+          })))));
+      });
       if (record.threads.length) {
         const assigned = el('details', {}, el('summary', {}, 'Priradené vlákna (' + record.threads.length + ')'));
         for (const thread of record.threads) {
@@ -610,14 +680,15 @@ const orderMail = (() => {
       return conversation;
     }
 
-    function paint(record) {
+    function paint(record, focusPicker = false) {
       const changes = changesPanel(record);
-      content.replaceChildren(summaryPanel(record), changes.section, conversationPanel(record, message => {
+      content.replaceChildren(pickerPanel(record), summaryPanel(record), changes.section, conversationPanel(record, message => {
         changes.add.replaceChildren(el('summary', {}, 'Pridať zmenu zo správy'), changeForm(record, undefined, message));
         changes.add.open = true;
         changes.add.scrollIntoView({block: 'center'});
         changes.add.querySelector('textarea').focus({preventScroll: true});
       }), meta('Maily, súhrn a zmeny sú uložené v tomto prehliadači.'));
+      if (focusPicker) content.querySelector('[data-mail-picker-toggle]').focus({preventScroll:true});
     }
 
     run(async () => {
