@@ -8,6 +8,7 @@ const orderMail = (() => {
     dateStyle: 'medium', timeStyle: 'short', timeZone: 'Europe/Bratislava',
   });
   const changedAt = new Map();
+  const refreshes = new Map();
   let database;
   let authorization;
   let googleScript;
@@ -166,9 +167,37 @@ const orderMail = (() => {
       .filter(line => !/^\s*>/.test(line)).join('\n').replace(/\n{3,}/g, '\n\n').trim();
   }
 
-  function parseThread(thread, session) {
+  const addressPattern = /[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+/gi;
+
+  function normalizeAddress(value) {
+    const email = String(value || '').trim().toLowerCase();
+    return email.match(addressPattern)?.[0] === email && email !== 'info@lupana.sk' ? email : '';
+  }
+
+  function savedOrders() {
+    try {
+      const data = JSON.parse(localStorage.getItem('zakazky-pro-v1'));
+      return [...(data?.orders || []), ...(data?.archive || [])];
+    } catch { return []; }
+  }
+
+  function sharedAddress(email, orderId, orders = savedOrders()) {
+    return orders.some(order => order?.id !== orderId && normalizeAddress(order?.customerEmail) === email);
+  }
+
+  function matchesAddress(message, email) {
+    return ['from', 'to', 'cc', 'bcc'].some(name => {
+      const value = header(message.payload, name).toLowerCase();
+      // Ignore quoted display names and comments when matching participants.
+      const addresses = value.replace(/"[^"]*"\s*(?=<)/g, '').replace(/\([^)]*\)/g, '').match(addressPattern);
+      return addresses?.includes(email);
+    });
+  }
+
+  function parseThread(thread, session, address = '') {
     const messages = (thread.messages || [])
-      .filter(message => !message.labelIds?.some(label => ['DRAFT', 'SPAM', 'TRASH'].includes(label)))
+      .filter(message => !message.labelIds?.some(label => ['DRAFT', 'SPAM', 'TRASH'].includes(label)) &&
+        (!address || matchesAddress(message, address)))
       .map(message => {
         const payload = message.payload || {};
         const parts = messageParts(payload);
@@ -188,11 +217,13 @@ const orderMail = (() => {
     return {id: thread.id, subject: messages[0]?.subject || 'Bez predmetu', messages};
   }
 
-  function mergeThread(record, thread, add = false) {
+  function mergeThread(record, thread, add = false, autoAddress = '') {
     const index = record.threads.findIndex(item => item.id === thread.id);
     // A refresh in flight must respect an unlink in another tab.
     if (index < 0 && !add) return;
-    const info = {id: thread.id, subject: thread.subject};
+    const previous = record.threads[index];
+    const automatic = add ? autoAddress : previous?.autoAddress;
+    const info = {id: thread.id, subject: thread.subject, ...(automatic && {autoAddress: automatic})};
     if (index < 0) record.threads.push(info);
     else record.threads[index] = info;
     // Keep source messages that have already been used to document a change or an agreement.
@@ -209,22 +240,65 @@ const orderMail = (() => {
     });
   }
 
-  async function refresh(orderId, threads) {
-    const session = authorization;
-    const failures = [];
-    let record;
-    for (const {id} of threads) {
-      try {
+  async function importMatchedThreads(orderId, address, record, session) {
+    const started = Date.now();
+    const previous = record.mailSearch?.address === address ? record.mailSearch.at : 0;
+    const after = previous ? ' after:' + Math.floor((previous - 300000) / 1000) : '';
+    const query = '{from:"' + address + '" to:"' + address + '" cc:"' + address + '" bcc:"' + address + '"} -in:drafts' + after;
+    const known = new Map(record.threads.map(thread => [thread.id, thread]));
+    const excluded = new Set(record.excludedThreads || []);
+    let pageToken;
+    do {
+      const page = await gmail('threads', {q: query, maxResults: 50, ...(pageToken && {pageToken})}, session);
+      for (const {id} of page.threads || []) {
+        if (excluded.has(id) || (known.has(id) && !known.get(id).autoAddress)) continue;
         const response = await gmail('threads/' + encodeURIComponent(id), {format: 'full'}, session, true);
-        if (!response || authorization !== session) continue;
-        const thread = parseThread(response, session);
-        record = await storeOrder(orderId, draft => mergeThread(draft, thread));
-      } catch (error) {
-        failures.push(error);
+        if (authorization !== session) return;
+        if (!response) continue;
+        const thread = parseThread(response, session, address);
+        if (!thread.messages.length) continue;
+        await storeOrder(orderId, draft => {
+          const orders = savedOrders();
+          const current = orders.find(item => item?.id === orderId);
+          if (!current || normalizeAddress(current.customerEmail) !== address ||
+              draft.excludedThreads?.includes(id) || sharedAddress(address, orderId, orders)) return;
+          const existing = draft.threads.find(item => item.id === id);
+          if (!existing || existing.autoAddress) mergeThread(draft, thread, true, address);
+        });
       }
+      pageToken = page.nextPageToken || '';
+    } while (pageToken && authorization === session);
+    if (authorization === session) {
+      await storeOrder(orderId, draft => { draft.mailSearch = {address, at: started}; });
     }
-    if (!failures.length && authorization === session) changedAt.set(orderId, Date.now());
-    return {record: record || await storeOrder(orderId), error: failures[0]};
+  }
+
+  function refresh(orderId, record, address) {
+    const key = orderId + ':' + address;
+    if (refreshes.has(key)) return refreshes.get(key);
+    const session = authorization;
+    const task = (async () => {
+      const failures = [];
+      if (address) {
+        try { await importMatchedThreads(orderId, address, record, session); }
+        catch (error) { failures.push(error); }
+      }
+      for (const thread of record.threads) {
+        if (authorization !== session) break;
+        // The address search updates automatically linked threads for the current address.
+        if (address && thread.autoAddress === address) continue;
+        try {
+          const response = await gmail('threads/' + encodeURIComponent(thread.id), {format: 'full'}, session, true);
+          if (!response || authorization !== session) continue;
+          const parsed = parseThread(response, session, thread.autoAddress);
+          await storeOrder(orderId, draft => mergeThread(draft, parsed));
+        } catch (error) { failures.push(error); }
+      }
+      if (!failures.length && authorization === session) changedAt.set(key, Date.now());
+      return {record: await storeOrder(orderId), error: failures[0]};
+    })().finally(() => refreshes.delete(key));
+    refreshes.set(key, task);
+    return task;
   }
 
   function ordered(messages) {
@@ -335,6 +409,10 @@ const orderMail = (() => {
     let running = false;
     let pickerOpen = false;
     let setupOpen = false;
+    const email = normalizeAddress(order.customerEmail);
+    const shared = email && sharedAddress(email, order.id);
+    const autoAddress = shared ? '' : email;
+    const syncKey = order.id + ':' + autoAddress;
     const initialQuery = (order.customerEmail || order.customerName || '').trim();
     let query = initialQuery;
     let results;
@@ -367,9 +445,9 @@ const orderMail = (() => {
     }
 
     async function sync(record) {
-      if (!record.threads.length) return;
-      show('Obnovujem správy…');
-      const result = await refresh(order.id, record.threads);
+      if (!autoAddress && !record.threads.length) return;
+      show(autoAddress ? 'Hľadám správy pre ' + autoAddress + '…' : 'Obnovujem správy…');
+      const result = await refresh(order.id, record, autoAddress);
       if (wrap.isConnected) paint(result.record);
       show(result.error?.message || 'Správy aktualizované.');
     }
@@ -544,7 +622,12 @@ const orderMail = (() => {
         if (saved) {
           const button = action('Pripojiť Gmail a zobraziť vlákna', () => run(async () => {
             await connect(google, saved);
-            await find(initialQuery, false, true);
+            if (autoAddress) {
+              pickerOpen = false;
+              await sync(await storeOrder(order.id));
+            } else {
+              await find(initialQuery, false, true);
+            }
           }), true);
           button.disabled = !google;
           choices.append(button);
@@ -602,6 +685,9 @@ const orderMail = (() => {
       toggle.setAttribute('aria-controls', 'order-mail-picker');
       toggle.dataset.mailPickerToggle = '';
       section.append(toggle);
+      if (shared) section.append(meta('Tento e-mail je pri viacerých zákazkách. Vyber vlákno pre túto zákazku ručne.'));
+      else if (autoAddress && !connected()) section.append(meta('Po pripojení pracovného Gmailu sa správy načítajú podľa ' + autoAddress + '.'));
+      else if (autoAddress) section.append(meta('Automatický import pre ' + autoAddress));
       if (!pickerOpen) return section;
       const choices = el('div', {id:'order-mail-picker', className:'order-mail-picker-options'}, gmailOptions());
       if (connected() && results) {
@@ -618,7 +704,10 @@ const orderMail = (() => {
               const thread = parseThread(response, session);
               if (!thread.messages.length) throw new Error('Vo vlákne nie sú dostupné správy.');
               pickerOpen = false;
-              await edit(draft => mergeThread(draft, thread, true));
+              await edit(draft => {
+                draft.excludedThreads = (draft.excludedThreads || []).filter(id => id !== thread.id);
+                mergeThread(draft, thread, true);
+              });
               show('Vlákno je priradené k zákazke.');
             }),
           }, el('strong', {}, title),
@@ -655,12 +744,16 @@ const orderMail = (() => {
               if (!confirm('Odpojiť vlákno a odstrániť jeho správy z tejto zákazky?')) return;
               run(() => edit(draft => {
                 draft.threads = draft.threads.filter(item => item.id !== thread.id);
+                const excluded = draft.excludedThreads ||= [];
+                if (!excluded.includes(thread.id)) excluded.push(thread.id);
                 removeMessages(draft, message => message.threadId === thread.id);
               }));
             }))));
         }
         conversation.append(assigned);
-        if (connected()) conversation.append(actions(action('Obnoviť maily', () => run(() => sync(record)))));
+      }
+      if (connected() && (autoAddress || record.threads.length)) {
+        conversation.append(actions(action('Obnoviť maily', () => run(() => sync(record)))));
       }
       const bubbles = el('div', {className: 'order-mail-thread'});
       for (const message of messages) {
@@ -695,7 +788,7 @@ const orderMail = (() => {
       show('Načítavam komunikáciu…');
       const record = await storeOrder(order.id);
       if (!wrap.isConnected) return;
-      if (connected() && record.threads.length && Date.now() - (changedAt.get(order.id) || 0) > 60000) {
+      if (connected() && (autoAddress || record.threads.length) && Date.now() - (changedAt.get(syncKey) || 0) > 60000) {
         await sync(record);
       } else {
         paint(record);
