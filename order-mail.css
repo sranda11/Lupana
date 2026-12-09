@@ -32,3 +32,11 @@
 .order-mail-choice:active{border-color:var(--primary)}
 
 .order-mail > [role=status]:empty{display:none}
+
+/* Actions on a customer card stay visible at their original size. */
+.card .action-bar{flex-wrap:wrap}
+.card .action-bar-scroll{display:contents}
+.card .action-bar button:has(> [data-icon="gesture"]){display:none}
+@media(max-width:480px){
+  .card .action-bar{justify-content:space-between;column-gap:0}
+}
