@@ -5136,6 +5136,7 @@ function renderWorkspace(order){
 const TASKS_KEY='lupana-tasks-v1';
 const TASKS_PAIR_KEY='lupana-tasks-pair-v1';
 const tasksRef=db.collection('lupana').doc('tasks');
+const legacyTasksPage=location.origin==='https://sranda11.github.io' && location.pathname.startsWith('/Lupana/');
 let sharedTasks={};
 let taskDraft='';
 let completedTasksOpen=false;
@@ -5217,6 +5218,7 @@ function renderSyncedTasks(){
 }
 
 function startTaskSync(){
+  if(legacyTasksPage) return;
   tasksRef.onSnapshot({includeMetadataChanges:true},snap=>{
     sharedTasks=snap.data()?.tasks||{};
     setTaskSyncMessage(snap.metadata.hasPendingWrites?'Čaká na synchronizáciu…'
@@ -5261,12 +5263,25 @@ function renderTasks(){
     renderApp();
     document.querySelector('.tasks-form input').focus();
   };
-  wrap.append(form,el('p',{'data-task-sync-status':'',role:'status'},taskSyncMessage),el('h2',{},'Na vybavenie'));
+  if(legacyTasksPage){
+    wrap.append(
+      el('p',{className:'tasks-empty'},'Úlohy sa teraz ukladajú v novej Lupane. Po otvorení sa prihlás pracovným účtom Google.'),
+      el('a',{className:'btn btn-primary',href:'https://zakazky-bf19b.firebaseapp.com/?view=tasks'},'Otvoriť úlohy v novej Lupane'),
+    );
+    if(!tasks.length){
+      frag.appendChild(wrap);
+      return frag;
+    }
+  }else{
+    wrap.append(form,el('p',{'data-task-sync-status':'',role:'status'},taskSyncMessage));
+  }
+  wrap.append(el('h2',{className:legacyTasksPage?'tasks-empty':''},legacyTasksPage?'Úlohy uložené v tomto zariadení':'Na vybavenie'));
 
   function taskList(items){
     return el('ul',{},items.map(task=>{
       const checkbox=el('input',{type:'checkbox'});
       checkbox.checked=task.done;
+      checkbox.disabled=legacyTasksPage;
       checkbox.onchange=()=>{
         if(checkbox.checked) completedTasksOpen=true;
         updateTask({...task,done:checkbox.checked});
@@ -5278,7 +5293,7 @@ function renderTasks(){
           if(window.confirm('Odstrániť túto úlohu?')) updateTask({id:task.id,deleted:true});
         },
       },msIcon('delete_outline'));
-      return el('li',{className:'tasks-row'},el('label',{},checkbox,el('span',{},task.text)),remove);
+      return el('li',{className:'tasks-row'},el('label',{},checkbox,el('span',{},task.text)),legacyTasksPage?null:remove);
     }));
   }
 
@@ -5291,7 +5306,7 @@ function renderTasks(){
     details.ontoggle=()=>{ if(details.isConnected) completedTasksOpen=details.open; };
     wrap.appendChild(details);
   }
-  if(window.renderPrintPushSettings) wrap.appendChild(window.renderPrintPushSettings());
+  if(!legacyTasksPage && window.renderPrintPushSettings) wrap.appendChild(window.renderPrintPushSettings());
   frag.appendChild(wrap);
   return frag;
 }
